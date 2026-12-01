@@ -120,14 +120,18 @@ Unlike a sample from the 1st arrondissement (where stations are almost never emp
 | | What it is | Should it look like the scoring snapshot? |
 |---|---|---|
 | **1. `velib_dataset_dev.csv`** | An **exploration** fixture: small, fixed, fully known, so the notebook's commentary and charts stay true | **No** |
-| **2. `/download` API** | The real **training** set: complete, current, 24 h embargo | Yes, as far as possible |
+| **2. `/download` API** | The real **training** set: every station, up to the day before yesterday (UTC) | Yes, as far as possible |
 | **3. Live snapshot** | The 12 served columns, at scoring time | It *is* the reference |
 
 The contract that has to hold is **2 ↔ 3**. The CSV is there to be *looked at*.
 
 > **The CSV is for exploring — it contains everything, answers included. Your
 > model will only ever receive the 12 columns of `as_serve_frame()`. Explore on
-> the CSV, train on the API.**
+> the CSV, train on the API.** The export cell of the notebook and
+> `python my_model.py` do the second part for you: they download the last 7
+> complete days for every station (≈ 57 MB) and train on them. Measured on
+> 2026-11-28, the same model scores 95.6 trained on those 7 days and 86.9 —
+> below the naive baseline — trained on the CSV alone.
 
 Both surfaces carry the same twelve columns: seven trainable features plus the
 five answers. Five *other* columns
@@ -378,11 +382,25 @@ one worth submitting.
 
 ## Submit
 
-1. Train your model: `python my_model.py` — it exports, verifies **and** preflights
-2. Re-check an existing file at any time: `python my_model.py --verify`
-3. Only upload once the preflight prints `→ Ready to upload`
-4. Go to the [submission page](https://pastis.ai/scenarios/velib-predict-dispo?tab=submit) and upload `submission.pkl`
+1. Train and export: run [starter.ipynb](starter.ipynb) down to the end of
+   Section 7. Its export cell downloads the last 7 days, trains, exports
+   `submission.pkl`, verifies it **and** preflights it.
+   *Prefer the terminal?* `python my_model.py` does the same in one command
+   (`python my_model.py --dev` trains offline on the April sample — for testing
+   only, never for submitting).
+2. Only upload once the preflight prints `→ Ready to upload`. Re-check an
+   existing file at any time: `python my_model.py --verify`
+3. Find `submission.pkl` in the kit folder (on Colab: *Files* panel on the left,
+   right-click → *Download*)
+4. **Log in** on [pastis.ai](https://pastis.ai), go to the
+   [submission page](https://pastis.ai/scenarios/velib-predict-dispo?tab=submit)
+   and upload `submission.pkl`
 5. Check the leaderboard!
+
+Your model is scored again on the live snapshot **about every hour** on the
+public leaderboard (every 30 minutes in some private rooms), and the
+leaderboard shows its score at the **latest** run, not its best one. You can
+upload at most once a minute, and 30 times per 24 hours.
 
 > On the leaderboard you appear under a stable botanical pseudonym by default —
 > never your real name unless you choose to reveal it.
