@@ -1,9 +1,11 @@
 """
 pastis_velib.py — Pastis.ai base library for velib-predict-dispo
 
-Imported both by students (notebook / my_model.py) and by the Pastis
-scoring sandbox. Versions must stay in sync.
-Do NOT modify this file — it is part of the grading contract.
+Imported by the notebook and by my_model.py. The scoring sandbox does NOT
+import it: export_submission() (in my_model.py) embeds what your model uses
+inside submission.pkl, and the sandbox only unpickles that file.
+Do NOT modify this file — its helpers replay the platform's rules on your
+machine, and editing them only hides problems from you until you submit.
 """
 
 from abc import ABC, abstractmethod
@@ -64,7 +66,7 @@ AVAILABLE_FEATURES = [
 # So these are not "banned columns" in the abstract. They are banned AT SERVE.
 # The platform runs a counterfactual probe on every submission: it calls your
 # model twice on two frames identical over AVAILABLE_FEATURES and opposite over
-# these five. If your predictions move on more than 5% of the rows, the model
+# these five. If your predictions move on 5% of the rows or more, the model
 # is reading the answer and the submission is rejected. Run preflight_check()
 # to catch this before you upload.
 ANSWER_COLUMNS = [
@@ -85,8 +87,8 @@ ANSWER_COLUMNS = [
 #   1. velib_dataset_dev.csv — an EXPLORATION fixture. Small, fixed, fully
 #      known, so the notebook's commentary and charts stay true. You look at
 #      it; you do not have to train on it.
-#   2. the /download API — the real TRAINING set: complete, current, 24h
-#      embargo. This is what you train on.
+#   2. the /download API — the real TRAINING set: every station, up to the
+#      day before yesterday (UTC). This is what you train on.
 #   3. the live snapshot — the twelve AVAILABLE_FEATURES, at scoring time.
 #
 # The contract that must hold is 2 <-> 3. And note DATASET_COLUMNS is NOT
@@ -116,10 +118,13 @@ SAMPLE_DATA_PATH = "velib_dataset_dev.csv"
 
 # --- Submission limits enforced by the platform ---
 
-# One scoring cycle = one live snapshot of all Paris, ~1500 rows.
+# One scoring cycle = one live snapshot of the whole Vélib network (Paris and
+# the neighbouring towns), ~1500 rows.
 SNAPSHOT_ROWS = 1500
 # predict() must return within this budget on a full snapshot — at validation
-# AND on every scoring cycle afterwards.
+# AND on every scoring cycle afterwards. On the platform the 60 s cover the
+# whole sandbox run (start, unpickling, predict()) on half a CPU and 512 MB of
+# memory, so the time measured on your laptop must stay far below it.
 PREDICT_TIME_BUDGET_S = 60.0
 # Hard cap on the uploaded .pkl. Empty or truncated files are refused too.
 MAX_SUBMISSION_MB = 50
@@ -239,7 +244,8 @@ def compute_target(df: pd.DataFrame) -> pd.Series:
     Returns values in [0.0, 1.0]:
     - 0.0 = station completely empty
     - 1.0 = station completely full
-    - Rows with capacity=0 are filled with 0.0
+    - Rows with capacity=0 are filled with 0.0 (the platform leaves such
+      rows out of the score entirely)
 
     Parameters
     ----------
@@ -313,7 +319,13 @@ def as_serve_frame(df: pd.DataFrame) -> pd.DataFrame:
     - drops every ANSWER_COLUMN — the five columns that spell out the target
     - keeps only AVAILABLE_FEATURES columns, in contract order
     - stationcode as plain strings, no float artefact ("20001", not "20001.0")
-    - snapshot_at as the raw timestamp strings the CSV and API serve
+    - snapshot_at as a naive datetime64 in UTC — the sandbox rebuilds the
+      column with pd.to_datetime() before calling predict(), so string tricks
+      on it (.str[...]) work on your CSV and crash at scoring
+    - coordonnees_geo as "lat,lon" ("48.8484,2.3998"), the form the live
+      snapshot and the /download API use. velib_dataset_dev.csv stores a
+      different form ("{'lon': 2.3998, 'lat': 48.8484}"): parse it with a
+      function that accepts both, never with one that assumes the CSV form
     - a fresh RangeIndex
 
     Use it as a second evaluation, not a replacement::
@@ -338,19 +350,34 @@ def as_serve_frame(df: pd.DataFrame) -> pd.DataFrame:
     """
     out = df.drop(columns=[c for c in ANSWER_COLUMNS if c in df.columns])
     out["stationcode"] = station_key(out["stationcode"])
-    out["snapshot_at"] = (
-        pd.to_datetime(out["snapshot_at"], utc=True).dt.tz_convert(None).astype(str)
-    )
+    out["snapshot_at"] = pd.to_datetime(out["snapshot_at"], utc=True).dt.tz_convert(None)
+    if "coordonnees_geo" in out.columns:
+        live_form = {
+            v: _as_live_coordinates(v) for v in out["coordonnees_geo"].dropna().unique()
+        }
+        out["coordonnees_geo"] = out["coordonnees_geo"].map(live_form)
     cols = [c for c in AVAILABLE_FEATURES if c in out.columns]
     return out[cols].reset_index(drop=True)
+
+
+def _as_live_coordinates(value):
+    """CSV form "{'lon': 2.34, 'lat': 48.85}" -> live form "48.85,2.34".
+
+    Values that are already "lat,lon", or that cannot be parsed, are
+    returned unchanged.
+    """
+    lat, lon = _parse_coordonnees(value)
+    if np.isnan(lat) or np.isnan(lon):
+        return value
+    return f"{lat},{lon}"
 
 
 def serve_snapshot_frame(df: pd.DataFrame, n_rows: int = SNAPSHOT_ROWS) -> pd.DataFrame:
     """
     Build a serve-shaped frame the size of one real scoring cycle.
 
-    A scoring cycle is one snapshot of all Paris — every station at a single
-    timestamp, ~1500 rows. The dev CSV holds 67 stations, so one of its
+    A scoring cycle is one snapshot of the whole network — every station at a
+    single timestamp, ~1500 rows. The dev CSV holds 67 stations, so one of its
     snapshots is 67 rows: timing a model on it says nothing about the 60 s
     budget. This repeats the most recent snapshot until it reaches n_rows,
     which gets the *scale* right even though the dev data cannot get the
@@ -440,7 +467,9 @@ def make_basic_features(df: pd.DataFrame, extra_df=None) -> pd.DataFrame:
 
     # Temporal features — strong predictors of station demand.
     #
-    # snapshot_at is raw UTC (the CSV and the API both serve UTC). But Vélib
+    # snapshot_at is raw UTC (the CSV and the API both serve UTC, as text; at
+    # scoring it arrives already parsed, as a naive datetime — still UTC, and
+    # pd.to_datetime(..., utc=True) below handles both forms). But Vélib
     # demand follows the human wall clock, not UTC: the morning commute peaks at
     # 8am *Paris time* all year round. Deriving `hour` straight from UTC would
     # smear that peak across two different UTC hours depending on the season,
@@ -648,8 +677,9 @@ def preflight_check(
                 print("  → Ready to upload.")
                 print(
                     "     Reminder: your local score is NOT your leaderboard score. The\n"
-                    "     leaderboard scores a live snapshot every 30 min, on all of Paris.\n"
-                    "     Expect a gap of several points — that is normal, not a bug."
+                    "     leaderboard scores a live snapshot of the whole network, about\n"
+                    "     every hour (every 30 min in some private rooms). Expect a gap\n"
+                    "     of several points — that is normal, not a bug."
                 )
             else:
                 print("  → This submission would be REJECTED. Fix the ✗ above.")
@@ -973,7 +1003,8 @@ def brier_score_local(y_true, y_pred, label: str = "") -> float:
 
     THIS IS NOT YOUR LEADERBOARD SCORE. It is computed on whatever rows you
     pass in — a historical holdout, in practice. The platform scores a *live*
-    snapshot, refreshed every 30 minutes, on all of Paris. Two different
+    snapshot of the whole network, about every hour on the public
+    leaderboard (every 30 minutes in some private rooms). Two different
     windows, two different quantities: they do not compare, and subtracting
     one from the other is meaningless. Expect several points of gap in either
     direction. Use this number to compare your own models **to each other on
