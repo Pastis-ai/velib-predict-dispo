@@ -571,10 +571,24 @@ def _time_check(elapsed: float, n_rows: int, budget_s: float) -> dict:
     }
 
 
+def _accepts_extra_df(model) -> bool:
+    """Contract-v2 sniffing, mirror of the scoring sandbox: extra_df is passed
+    only if predict() declares it as an explicitly named parameter. A bare
+    **kwargs does NOT count (a raw sklearn Pipeline has
+    predict(X, **predict_params) and would forward extra_df to its final
+    estimator, crashing it — the sandbox excludes it on purpose)."""
+    try:
+        params = inspect.signature(model.predict).parameters
+    except (TypeError, ValueError):
+        return False
+    return "extra_df" in params and params["extra_df"].kind != inspect.Parameter.VAR_KEYWORD
+
+
 def preflight_check(
     model,
     df_raw: pd.DataFrame = None,
     *,
+    extra_df: dict = None,
     pkl_path: str = None,
     seed: int = 0,
     n_rows: int = SNAPSHOT_ROWS,
@@ -625,6 +639,10 @@ def preflight_check(
         object you just loaded back from submission.pkl.
     df_raw : pd.DataFrame, optional
         Raw data to build the probe frame from. Defaults to SAMPLE_DATA_PATH.
+    extra_df : dict, optional
+        The auxiliary data your model uses (load_aux_data()). Passed to
+        predict() exactly like the sandbox does: only if predict() declares
+        extra_df by name (contract v2).
     pkl_path : str, optional
         Path to the exported .pkl. Only used to report its sha256 fingerprint
         (see the 409 note above); the model itself is the one you passed in.
@@ -708,12 +726,17 @@ def preflight_check(
             "message": "Empty frame — nothing to test.",
         }])
 
+    use_extra = extra_df is not None and _accepts_extra_df(model)
+
+    def predict(f):
+        return model.predict(f, extra_df=extra_df) if use_extra else model.predict(f)
+
     # --- 1. Determinism (and the timing measurement, from the first call) ---
     try:
         t0 = time.perf_counter()
-        p1 = np.asarray(model.predict(frame), dtype=float)
+        p1 = np.asarray(predict(frame), dtype=float)
         elapsed = time.perf_counter() - t0
-        p2 = np.asarray(model.predict(frame), dtype=float)
+        p2 = np.asarray(predict(frame), dtype=float)
     except Exception as e:
         return report([{
             "name": "predict() runs", "status": "fail",
@@ -761,10 +784,10 @@ def preflight_check(
 
     try:
         pa = np.asarray(
-            model.predict(_inject_answer_columns(frame, bikes_a, cap)), dtype=float
+            predict(_inject_answer_columns(frame, bikes_a, cap)), dtype=float
         )
         pb = np.asarray(
-            model.predict(_inject_answer_columns(frame, bikes_b, cap)), dtype=float
+            predict(_inject_answer_columns(frame, bikes_b, cap)), dtype=float
         )
         if pa.shape != p1.shape or pb.shape != p1.shape:
             raise ValueError(f"probe returned {pa.shape} / {pb.shape}, expected {p1.shape}")
@@ -883,21 +906,7 @@ def verify_submission(
         return {"valid": False, "message": "Object has no predict() method.",
                 "warnings": [], "sample_output": []}
 
-    # Contract-v2 sniffing — mirror of what the scoring sandbox does:
-    # pass extra_df only if predict() declares it as an explicitly named
-    # parameter. A bare **kwargs does NOT count (a raw sklearn Pipeline has
-    # predict(X, **predict_params) and would forward extra_df to its final
-    # estimator, crashing it — the sandbox excludes it on purpose).
-    use_extra = False
-    if extra_df is not None:
-        try:
-            params = inspect.signature(model.predict).parameters
-            use_extra = (
-                "extra_df" in params
-                and params["extra_df"].kind != inspect.Parameter.VAR_KEYWORD
-            )
-        except (TypeError, ValueError):
-            use_extra = False
+    use_extra = extra_df is not None and _accepts_extra_df(model)
 
     # Predict on the serve shape, never on the raw loader frame. The sandbox
     # whitelists the snapshot down to AVAILABLE_FEATURES before calling your

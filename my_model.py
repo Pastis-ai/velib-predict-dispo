@@ -52,6 +52,8 @@ API_BASE   = "https://pastis.ai/api/scenarios/velib-predict-dispo"
 # The final model is trained on the most recent complete days of the whole
 # network: the leaderboard scores every station, today — not the April sample.
 RECENT_DAYS = 7
+# Level 5: the hourly weather of central Paris (Open-Meteo, CC BY 4.0).
+WEATHER_COLUMNS = ["temperature_2m", "precipitation", "wind_speed_10m"]
 
 
 def export_submission(model, path=OUTPUT_PKL):
@@ -91,6 +93,10 @@ class MyModel(PastisBaseModel):
     occasionally produce values just outside this range.
     """
 
+    # Level 5 — the weather (notebook: Going Further -> Level 5). True: the
+    # model also uses the hourly weather the platform passes to predict().
+    use_weather = False
+
     def __init__(self):
         # HistGradientBoostingRegressor — sklearn's fastest gradient boosting.
         # It builds decision trees sequentially, each one correcting the errors
@@ -115,6 +121,8 @@ class MyModel(PastisBaseModel):
         # Per-station mean fill rate, computed from training data in fit()
         # Used as a feature in make_features() — gives the model a per-station anchor
         self.station_means: dict = {}
+        # Level 5: training medians, used for an hour that has no weather
+        self.weather_medians: dict = {}
 
     def make_features(self, df: pd.DataFrame, extra_df=None) -> pd.DataFrame:
         """
@@ -182,66 +190,33 @@ class MyModel(PastisBaseModel):
         # run `python my_model.py` — the preflight at the end catches this
         # before the upload page does.
 
-        # --- TODO (advanced): auxiliary data — contract v2 ---
-        # No auxiliary source is declared for this scenario today, so
-        # load_aux_data() returns {} and this whole block stays commented.
-        # It shows the upgrade path for the day a source appears
-        # (see notebook "Going Further" -> Level 5).
-        #
-        # Step 1 — switch predict() to the v2 signature so the sandbox
-        # passes the auxiliary dict in (declaring extra_df explicitly is
-        # what opts you in — a **kwargs would NOT be detected):
-        #
-        #     def predict(self, df_raw, extra_df=None):
-        #         X = self.make_features(df_raw, extra_df=extra_df)
-        #         return np.clip(self.model.predict(X), 0.0, 1.0)
-        #
-        # At training time, pass the same dict: model.fit(df, extra_df=aux)
-        # with aux = load_aux_data() — train/serve symmetry is guaranteed.
-        #
-        # Step 2 — join each source yourself. The platform NEVER pre-joins:
-        # picking the join key and handling granularity/missing rows is
-        # where you add value.
-        #
-        # Example A — static per-station source (one row per station),
-        # e.g. a "station_geo" source with elevation:
-        #
-        # if extra_df and "station_geo" in extra_df:
-        #     geo = extra_df["station_geo"].copy()
-        #     geo["stationcode"] = pd.to_numeric(
-        #         geo["stationcode"], errors="coerce"
-        #     ).fillna(0).astype(int)
-        #     features = features.merge(
-        #         geo[["stationcode", "elevation"]],
-        #         on="stationcode", how="left",
-        #     )
-        #
-        # Example B — hourly city-wide source (one row per hour),
-        # e.g. a "weather" source with a parsed datetime column "hour_utc":
-        # snapshot_at is UTC — floor it to the hour to build the join key.
-        # (For wall-clock FEATURES like hour-of-day, convert UTC ->
-        # Europe/Paris exactly like make_basic_features() does; for a
-        # UTC-to-UTC join key, no conversion is needed.)
-        #
-        # if extra_df and "weather" in extra_df:
-        #     hour_utc = pd.to_datetime(df["snapshot_at"], utc=True).dt.floor("h")
-        #     weather = extra_df["weather"].rename(columns={"hour_utc": "_hour"})
-        #     features = (
-        #         features.assign(_hour=hour_utc.values)
-        #         .merge(weather, on="_hour", how="left")
-        #         .drop(columns="_hour")
-        #     )
-        #
-        # LEAKAGE WARNING: never join a source that contains (or derives
-        # from) the target, and compute any join statistics (means, counts)
-        # on the train set only — same rule as station_means above.
-        #
-        # NETWORK WARNING: the scoring sandbox runs with NO network access.
-        # Never call requests/urllib inside predict() or make_features() —
-        # it works locally, then fails at scoring. Auxiliary data must come
-        # in through extra_df, nothing else.
+        # --- Level 5: the weather (contract v2) ---
+        # Off by default. Turn it on with use_weather = True above, then train
+        # with model.fit(df, extra_df=load_aux_data()) — see the notebook.
+        if self.use_weather:
+            features = self._add_weather(df, features, extra_df)
 
         return features
+
+    def _add_weather(self, df: pd.DataFrame, features: pd.DataFrame, extra_df) -> pd.DataFrame:
+        """
+        Join the hourly weather on the hour of each snapshot — UTC on both sides.
+
+        extra_df["weather"] has one row per hour: hour_utc (UTC, no timezone
+        written) and WEATHER_COLUMNS. You download it with load_aux_data() to
+        train; at scoring, the platform passes the very same table to
+        predict(). The scoring sandbox has NO network: never download anything
+        here. An hour without weather gets the training median, so predict()
+        never breaks on a gap.
+        """
+        hour = pd.to_datetime(df["snapshot_at"], utc=True).dt.floor("h").dt.tz_localize(None)
+        weather = (extra_df or {}).get("weather")
+        if weather is None:
+            values = pd.DataFrame(np.nan, index=features.index, columns=WEATHER_COLUMNS)
+        else:
+            table = weather.assign(hour_utc=pd.to_datetime(weather["hour_utc"])).set_index("hour_utc")
+            values = table.reindex(hour.values)[WEATHER_COLUMNS].set_axis(features.index)
+        return features.join(values.fillna(self.weather_medians))
 
     def fit(self, df_raw: pd.DataFrame, extra_df=None) -> None:
         """
@@ -266,15 +241,27 @@ class MyModel(PastisBaseModel):
             .mean()
             .to_dict()
         )
+        if self.use_weather:
+            weather = (extra_df or {}).get("weather")
+            if weather is None:
+                raise ValueError(
+                    "use_weather = True, but no weather was passed: train with "
+                    "model.fit(df, extra_df=load_aux_data())."
+                )
+            self.weather_medians = weather[WEATHER_COLUMNS].median().to_dict()
         X = self.make_features(df_raw, extra_df=extra_df)
         self.model.fit(X, target)
 
-    def predict(self, df_raw: pd.DataFrame) -> np.ndarray:
+    def predict(self, df_raw: pd.DataFrame, extra_df=None) -> np.ndarray:
         """
         Return predicted taux_remplissage for each row.
         Output clipped to [0.0, 1.0] — regressors can exceed this range.
+
+        extra_df is the auxiliary data the platform passes at scoring (here:
+        the weather). Declaring it by name is what opts you in to contract v2 —
+        a **kwargs would not be detected. A model that ignores it stays valid.
         """
-        X = self.make_features(df_raw)
+        X = self.make_features(df_raw, extra_df=extra_df)
         return np.clip(self.model.predict(X), 0.0, 1.0)
 
 
@@ -518,22 +505,21 @@ def load_full_dataset(
     return df
 
 
-def load_aux_data(cache_dir: str = "aux_data") -> dict:
+def load_aux_data(cache_dir: str = "aux_data", refresh: bool = True) -> dict:
     """
-    Download the auxiliary data sources declared for this scenario.
+    Download the auxiliary data sources declared for this scenario — today,
+    the hourly weather of central Paris ("weather", Open-Meteo, CC BY 4.0).
 
     Contract-v2 companion to load_data():
     1. GET {API_BASE}/aux lists the declared sources
     2. each source is downloaded from {API_BASE}/aux/{key}/download and
-       cached in cache_dir/ (delete a file to force a fresh download)
+       saved in cache_dir/. The weather grows by one row every hour, so it is
+       downloaded again on every call (a few hundred KB); refresh=False reuses
+       the saved file, for working offline.
     3. returns {source_key: DataFrame} — the exact dict shape the sandbox
        passes to a v2 predict(df, extra_df=...) at scoring time.
        Train/serve symmetry is guaranteed by the platform: what you
        download here is what your model will receive.
-
-    No auxiliary source is declared for this scenario today — this returns
-    {} with a clear message. The code is future-proof: the day a source
-    appears, the same call picks it up.
 
     NOTE: the sandbox delivers datetime columns already parsed. When
     loading from CSV here, parse them yourself (pd.to_datetime) — or parse
@@ -548,8 +534,7 @@ def load_aux_data(cache_dir: str = "aux_data") -> dict:
         return {}
 
     if not sources:
-        print("No auxiliary data source is declared for this scenario today.")
-        print("That is expected — see the notebook 'Going Further' -> Level 5 for ideas.")
+        print("No auxiliary data source is declared for this scenario.")
         return {}
 
     os.makedirs(cache_dir, exist_ok=True)
@@ -557,8 +542,8 @@ def load_aux_data(cache_dir: str = "aux_data") -> dict:
     for src in sources:
         key = src["key"]
         path = os.path.join(cache_dir, f"{key}.csv")
-        if os.path.exists(path):
-            print(f"  {key}: using cached {path} (delete it to force a fresh download)")
+        if os.path.exists(path) and not refresh:
+            print(f"  {key}: using the saved {path} (refresh=False)")
         else:
             print(f"  {key}: downloading — {src.get('description', 'no description')}")
             with requests.get(
@@ -572,6 +557,8 @@ def load_aux_data(cache_dir: str = "aux_data") -> dict:
                         f.write(chunk)
         extra[key] = pd.read_csv(path)
         print(f"  {key}: {len(extra[key]):,} rows | columns: {list(extra[key].columns)}")
+        if src.get("attribution"):
+            print(f"  {key}: {src['attribution']}")
     return extra
 
 
@@ -659,6 +646,9 @@ def main():
         print(f"\n[1/5] Loading the last {args.days} complete days, all stations...")
         df = load_recent_dataset(days=args.days)
 
+    # Level 5: the weather, downloaded only if MyModel uses it (use_weather = True).
+    aux = load_aux_data() if MyModel.use_weather else None
+
     # --- [2/5] Temporal train / test split ---
     print("\n[2/5] Splitting data (temporal, not random)...")
     df_train, df_test = temporal_split(df, test_fraction=0.2)
@@ -675,12 +665,12 @@ def main():
     print("\n[4/5] Training MyModel...")
     t0 = time.time()
     model = MyModel()
-    model.fit(df_train)
+    model.fit(df_train, extra_df=aux)
     print(f"  Done in {time.time() - t0:.1f}s")
 
     # --- [5/5] Evaluate, interpret, export ---
     print("\n[5/5] Evaluating MyModel on test set...")
-    y_pred = model.predict(df_test)
+    y_pred = model.predict(df_test, extra_df=aux)
     bs_model = brier_score_local(y_test, y_pred, label="MyModel")
 
     bs_baseline = float(np.mean((baseline_preds - y_test) ** 2))
@@ -706,7 +696,7 @@ def main():
     # there. Re-score the exact same rows in serve shape; the two numbers must
     # be identical.
     try:
-        y_pred_serve = model.predict(as_serve_frame(df_test))
+        y_pred_serve = model.predict(as_serve_frame(df_test), extra_df=aux)
     except KeyError as missing:
         print(f"  ⚠  SERVE-SHAPE FAILURE: predict() needs {missing}, which the")
         print("     sandbox does not serve. Available at scoring:")
@@ -726,7 +716,7 @@ def main():
     # Retrain on full dataset before export
     print(f"\nRetraining on all the loaded data (train + test) before export...")
     t0 = time.time()
-    model.fit(df)
+    model.fit(df, extra_df=aux)
     print(f"  Done in {time.time() - t0:.1f}s")
 
     print(f"\nExporting to {OUTPUT_PKL}...")
@@ -734,7 +724,7 @@ def main():
     print(f"  Saved: {OUTPUT_PKL}")
 
     print(f"\nVerifying {OUTPUT_PKL}...")
-    result = verify_submission(OUTPUT_PKL)
+    result = verify_submission(OUTPUT_PKL, extra_df=aux)
     print(f"  Valid   : {result['valid']}")
     print(f"  Message : {result['message']}")
     print(f"  Sample  : {result['sample_output']}")
@@ -751,7 +741,7 @@ def main():
     # inside the 60s budget. Same checks the submission page runs, one minute
     # earlier. pkl_path adds the file's sha256: re-uploading a byte-identical
     # file is refused (409), so the fingerprint tells you which file this is.
-    preflight = preflight_check(model, df, pkl_path=OUTPUT_PKL)
+    preflight = preflight_check(model, df, extra_df=aux, pkl_path=OUTPUT_PKL)
 
     if preflight["passed"] and df.attrs.get("source") == "april_sample":
         print("\nThis model was trained on the April sample only: it scores below")
