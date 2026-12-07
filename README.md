@@ -7,27 +7,62 @@
 
 ---
 
-## The Challenge
+## The exercise in 5 minutes
 
-Paris has over 1,400 Vélib stations. At any given moment, some are full, some are empty, and many are in between. Your task: given a station and the time of day, predict **taux_remplissage** — the fraction of capacity occupied by available bikes.
+**What you predict.** Paris has about 1,500 Vélib stations. For a given station
+at a given time, your model predicts its **fill rate** (`taux_remplissage`): the
+share of its docks that hold an available bike.
 
 $$\text{taux\_remplissage} = \frac{\text{numbikesavailable}}{\text{capacity}} \in [0.0,\; 1.0]$$
 
-This is a **regression** problem. Your model must output a value between 0 and 1.
+`0.0` means the station is empty, `1.0` that it is full. Predicting a number
+like this, rather than a category, is called a **regression** problem.
+
+**How you are scored.** The platform compares your predictions with what the
+stations really showed, using the Brier Score (the average squared error). Your
+leaderboard score is `(1 − Brier) × 100` — higher is better — and it is
+computed again on the live network about every hour.
+
+**What you hand in.** One file, `submission.pkl`: your trained model, saved to
+disk. You never write it by hand — the notebook builds it for you at the end of
+Section 7.
+
+**How you submit.** Create an account on [pastis.ai](https://pastis.ai), then
+upload the file on the
+[submission page](https://pastis.ai/scenarios/velib-predict-dispo?tab=submit).
+
+**How long it takes** (orders of magnitude):
+
+| | |
+|---|---|
+| First upload on Google Colab, nothing to install | about 5 minutes |
+| Local setup on your own computer | 20 to 30 minutes, once |
+| Reading the whole notebook as you go | 45 to 90 minutes |
+
+**Which file does what.**
+
+- [starter.ipynb](starter.ipynb) — **start here.** It explains the data step by
+  step, trains the model and exports `submission.pkl`. On day 1 you run its
+  cells; you do not need to write code.
+- [my_model.py](my_model.py) — **your model.** To improve your score, this is the
+  file you edit. The notebook reads it: save the file, run the cell again, your
+  change is picked up.
+- [pastis_velib.py](pastis_velib.py) — the tools both of them use. Do not modify it.
 
 ---
 
 ## Your learning path
 
-The kit is a journey — you do **not** need everything on day 1:
+The kit is a journey — you do **not** need everything on day 1. The last column
+says how much you are on your own at each stage:
 
-| Stage | Where | What you do |
-|-------|-------|-------------|
-| **1. First submission** | [starter.ipynb](starter.ipynb), Sections 0–7 | Understand the data, train the starter model, submit — day 1 goal |
-| **2. Iterate** | Going Further, Levels 1–3 | Feature engineering, better model, tuning — where the points are won |
-| **3. Compare & choose** | Bonus section (end of notebook) | Audit your candidate models side by side, pick a champion |
-| **4. Scale up** | Level 4 | More months, more arrondissements from the API |
-| **5. Expert** | Level 5 | External / auxiliary data (contract v2) |
+| Stage | Where | What you do | How guided |
+|-------|-------|-------------|------------|
+| **1. First submission** | [starter.ipynb](starter.ipynb), Sections 0–7 | Understand the data, train the starter model, submit — day 1 goal | **Guided** — run the cells, top to bottom |
+| **2. Iterate** | Going Further, Levels 1–2 | Add a feature, change a model setting | **Semi-guided** — uncomment or edit marked lines in `my_model.py` |
+| **3. Compare & choose** | Going Further, Level 3 (+ optional skore Bonus) | Score several candidates on the same split, keep the best | **Semi-guided** — edit a small dict in one cell |
+| **4. Scale up** | Level 4 | Train on more days of the whole network | **On your own** |
+| **5. Expert** | Level 5 | External / auxiliary data (contract v2) | **On your own** |
 
 Feature engineering, model comparison and external data all come **later** in
 the journey — the notebook tells you when. Day 1 is about getting a valid
@@ -93,6 +128,111 @@ Jupyter. Pick one:
   `pip install notebook`, then `jupyter notebook starter.ipynb`.
 
 > See [SETUP.md](SETUP.md) for a detailed guide including troubleshooting.
+
+---
+
+## Submit
+
+1. Train and export: run [starter.ipynb](starter.ipynb) down to the end of
+   Section 7. Its export cell downloads the last 7 days, trains, exports
+   `submission.pkl`, verifies it **and** preflights it.
+   *Prefer the terminal?* `python my_model.py` does the same in one command
+   (`python my_model.py --dev` trains offline on the April sample — for testing
+   only, never for submitting).
+2. Only upload once the preflight prints `→ Ready to upload`. Re-check an
+   existing file at any time: `python my_model.py --verify`
+3. Find `submission.pkl` in the kit folder (on Colab: *Files* panel on the left,
+   right-click → *Download*)
+4. **Log in** on [pastis.ai](https://pastis.ai), go to the
+   [submission page](https://pastis.ai/scenarios/velib-predict-dispo?tab=submit)
+   and upload `submission.pkl`
+5. Check the leaderboard!
+
+Your model is scored again on the live snapshot **about every hour** on the
+public leaderboard (every 30 minutes in some private rooms), and the
+leaderboard shows its score at the **latest** run, not its best one. You can
+upload at most once a minute, and 30 times per 24 hours.
+
+> On the leaderboard you appear under a stable botanical pseudonym by default —
+> never your real name unless you choose to reveal it.
+
+---
+
+## Metric: Brier Score
+
+$$BS = \frac{1}{n} \sum_{i=1}^{n} (p_i - y_i)^2$$
+
+- $p_i$ = predicted fill rate, $y_i$ = true fill rate
+- **Lower Brier Score = better model**
+- **Leaderboard score = (1 − BS) × 100** — higher is better
+
+Here the Brier Score is simply the mean squared error on the continuous fill rate — **not** `sklearn.metrics.brier_score_loss`, which is reserved for binary-classification probabilities. Your model outputs a rate in [0, 1], so it is scored directly against the true rate.
+
+| BS | Score | Interpretation |
+|----|-------|----------------|
+| 0.037 | 96.3 | Baseline (always predict mean fill rate) on the dev dataset |
+| 0.023 | 97.7 | This starter, feature-engineered (`HistGradientBoostingRegressor`) |
+| 0.010 | 99.0 | Strong model |
+| < 0.005 | > 99.5 | Suspiciously good — verify there is no data leakage |
+
+The Brier Score is bounded by the variance of the target (~0.037 here), so on this
+small dataset every model is compressed into the 96–100 range. The competition lives
+in that 1–4 point gap. Download more data from the API and the variance — and the
+competitive range — grows.
+
+> **The table above is measured on the dev dataset; the leaderboard is not.** Scoring
+> runs on the whole Vélib network (Paris and the neighbouring towns), where the fill rate varies much more (variance ≈ 0.08 rather
+> than 0.037) — the same naive baseline lands around **91** there, not 96.3. Neither
+> number is wrong; they are measured on different data.
+>
+> Two habits follow. Compare your model to the baseline **on the same dataset** —
+> a local score and a leaderboard score are different quantities, not a before/after.
+> And expect your leaderboard score to move between runs even when your model does
+> not: each run is scored on a fresh snapshot, so read it as a range, not a value.
+
+To make the two scales concrete — measured on the live leaderboard on **2026-08-14**:
+
+| On the live leaderboard | Score |
+|---|---|
+| Naive baseline (predict the mean) | ~91 |
+| Statistical reference models | ~95.6 |
+| Best student model observed | 94.95 |
+
+So the 97.7 in the table above, measured on a historical holdout, is **not** a
+prediction of where you will land. If your local number is higher than
+everything in this list, that is expected — it is a different measurement, not a
+better model. Only the leaderboard counts.
+
+**Your goal: beat the baseline. Aim for a meaningful improvement through feature engineering.**
+
+---
+
+## Compare your models before submitting
+
+Once you hold **several candidate models**, Going Further **Level 3** in
+[starter.ipynb](starter.ipynb) scores them on the same temporal split and ranks
+them in one table — nothing to install — so you submit your *best* model, not
+your *latest*.
+
+For richer reports (diagnostic plots, timings, cross-validation), the optional
+**Bonus — Pick Your Champion** at the end of the notebook runs the same
+comparison with [skore](https://skore.probabl.ai/), an open-source
+model-evaluation library by Probabl (founded by scikit-learn core developers).
+
+- **Optional and advanced** — nothing on day 1 requires it.
+- **Local only** — `pip install skore==0.23.0 ipywidgets` (pinned; verified to
+  leave the frozen `requirements.txt` versions untouched). No account, no
+  network calls after install; works locally and on Colab.
+- **Zero impact on the submission contract** — the `.pkl` you upload is still
+  produced by `export_submission()`; skore never ships inside it.
+
+---
+
+# Reference
+
+Everything below is reference material: the exact contract your model must
+respect, the data surfaces and the API. You do not need it on day 1 — the
+notebook and the preflight point you here when it matters.
 
 ---
 
@@ -292,55 +432,6 @@ submission page costs a session.
 
 ---
 
-## Metric: Brier Score
-
-$$BS = \frac{1}{n} \sum_{i=1}^{n} (p_i - y_i)^2$$
-
-- $p_i$ = predicted fill rate, $y_i$ = true fill rate
-- **Lower Brier Score = better model**
-- **Leaderboard score = (1 − BS) × 100** — higher is better
-
-Here the Brier Score is simply the mean squared error on the continuous fill rate — **not** `sklearn.metrics.brier_score_loss`, which is reserved for binary-classification probabilities. Your model outputs a rate in [0, 1], so it is scored directly against the true rate.
-
-| BS | Score | Interpretation |
-|----|-------|----------------|
-| 0.037 | 96.3 | Baseline (always predict mean fill rate) on the dev dataset |
-| 0.023 | 97.7 | This starter, feature-engineered (`HistGradientBoostingRegressor`) |
-| 0.010 | 99.0 | Strong model |
-| < 0.005 | > 99.5 | Suspiciously good — verify there is no data leakage |
-
-The Brier Score is bounded by the variance of the target (~0.037 here), so on this
-small dataset every model is compressed into the 96–100 range. The competition lives
-in that 1–4 point gap. Download more data from the API and the variance — and the
-competitive range — grows.
-
-> **The table above is measured on the dev dataset; the leaderboard is not.** Scoring
-> runs on the whole Vélib network (Paris and the neighbouring towns), where the fill rate varies much more (variance ≈ 0.08 rather
-> than 0.037) — the same naive baseline lands around **91** there, not 96.3. Neither
-> number is wrong; they are measured on different data.
->
-> Two habits follow. Compare your model to the baseline **on the same dataset** —
-> a local score and a leaderboard score are different quantities, not a before/after.
-> And expect your leaderboard score to move between runs even when your model does
-> not: each run is scored on a fresh snapshot, so read it as a range, not a value.
-
-To make the two scales concrete — measured on the live leaderboard on **2026-08-14**:
-
-| On the live leaderboard | Score |
-|---|---|
-| Naive baseline (predict the mean) | ~91 |
-| Statistical reference models | ~95.6 |
-| Best student model observed | 94.95 |
-
-So the 97.7 in the table above, measured on a historical holdout, is **not** a
-prediction of where you will land. If your local number is higher than
-everything in this list, that is expected — it is a different measurement, not a
-better model. Only the leaderboard counts.
-
-**Your goal: beat the baseline. Aim for a meaningful improvement through feature engineering.**
-
----
-
 ## Data API
 
 Download Vélib data directly from the Pastis API — no authentication required.
@@ -366,49 +457,3 @@ df = pd.read_csv("velib.csv", parse_dates=["snapshot_at"])
 ```
 
 See [SETUP.md](SETUP.md) for all endpoints, filtering options, and volume estimates.
-
----
-
-## Compare your models before submitting (optional, advanced)
-
-Once you have iterated and hold **several candidate models**, the
-**Bonus — Pick Your Champion** section at the end of
-[starter.ipynb](starter.ipynb) shows how to audit and compare them side by
-side with [skore](https://skore.probabl.ai/) — an open-source model-evaluation
-library by Probabl (founded by scikit-learn core developers) — and pick the
-one worth submitting.
-
-- **Optional and advanced** — nothing on day 1 requires it; come back after
-  Going Further Levels 1–3, when you actually have models to compare.
-- **Local only** — `pip install skore==0.23.0 ipywidgets` (pinned; verified to
-  leave the frozen `requirements.txt` versions untouched). No account, no
-  network calls after install; works locally and on Colab.
-- **Zero impact on the submission contract** — the `.pkl` you upload is still
-  produced by `export_submission()`; skore never ships inside it.
-
----
-
-## Submit
-
-1. Train and export: run [starter.ipynb](starter.ipynb) down to the end of
-   Section 7. Its export cell downloads the last 7 days, trains, exports
-   `submission.pkl`, verifies it **and** preflights it.
-   *Prefer the terminal?* `python my_model.py` does the same in one command
-   (`python my_model.py --dev` trains offline on the April sample — for testing
-   only, never for submitting).
-2. Only upload once the preflight prints `→ Ready to upload`. Re-check an
-   existing file at any time: `python my_model.py --verify`
-3. Find `submission.pkl` in the kit folder (on Colab: *Files* panel on the left,
-   right-click → *Download*)
-4. **Log in** on [pastis.ai](https://pastis.ai), go to the
-   [submission page](https://pastis.ai/scenarios/velib-predict-dispo?tab=submit)
-   and upload `submission.pkl`
-5. Check the leaderboard!
-
-Your model is scored again on the live snapshot **about every hour** on the
-public leaderboard (every 30 minutes in some private rooms), and the
-leaderboard shows its score at the **latest** run, not its best one. You can
-upload at most once a minute, and 30 times per 24 hours.
-
-> On the leaderboard you appear under a stable botanical pseudonym by default —
-> never your real name unless you choose to reveal it.
