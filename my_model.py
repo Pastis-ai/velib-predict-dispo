@@ -763,35 +763,12 @@ def main():
         print("\nThis submission would be rejected. Fix the failures above.")
         sys.exit(1)
 
-    # --- LEVEL 3: Hyperparameter tuning (uncomment to run) ---
-    #
-    # TimeSeriesSplit preserves temporal order during cross-validation.
-    # Never use KFold or train_test_split(shuffle=True) on time series —
-    # that would leak future data into the training folds.
-    #
-    # Tuning leaves you with several candidate models. The "Bonus — Pick Your
-    # Champion" section at the end of starter.ipynb shows how to compare them
-    # side by side with skore before choosing the one to submit.
-    #
-    # from sklearn.model_selection import GridSearchCV, TimeSeriesSplit
-    # X_train = model.make_features(df_train)
-    # y_train = compute_target(df_train).values
-    # param_grid = {
-    #     "max_iter"      : [100, 200, 400],
-    #     "learning_rate" : [0.02, 0.05, 0.1],
-    #     "max_depth"     : [4, 6, 8],
-    # }
-    # tscv = TimeSeriesSplit(n_splits=3)
-    # gs = GridSearchCV(
-    #     HistGradientBoostingRegressor(random_state=42),
-    #     param_grid,
-    #     cv=tscv,
-    #     scoring="neg_mean_squared_error",
-    #     verbose=1,
-    # )
-    # gs.fit(X_train, y_train)
-    # print(f"Best params : {gs.best_params_}")
-    # print(f"Best CV MSE : {-gs.best_score_:.4f}")
+    # --- LEVEL 3: compare candidate settings ---
+    # Done in starter.ipynb, Going Further -> Level 3: several MyModel variants
+    # trained on the SAME temporal split, ranked in one table. It lives in the
+    # notebook, not here, because this script has already retrained the final
+    # model on all the data at this point: tuning it now would let the future
+    # leak into the comparison.
 
 
 if __name__ == "__main__":
