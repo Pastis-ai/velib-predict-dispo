@@ -104,14 +104,14 @@ Jupyter. Pick one:
 | [my_model.py](my_model.py) | Your submission file — improve this |
 | [pastis_velib.py](pastis_velib.py) | Base library — do not modify |
 | [requirements.txt](requirements.txt) | Python dependencies (frozen versions) |
-| [velib_dataset_dev.csv](velib_dataset_dev.csv) | Dev dataset — April 2026, arrondissements 18e/19e/20e |
+| [velib_dataset_dev.csv](velib_dataset_dev.csv) | Dev dataset — April 2026, the 20e arrondissement (for exploring) |
 | [SETUP.md](SETUP.md) | Detailed environment setup guide |
 
 ---
 
 ## About the dev dataset
 
-The included CSV (`velib_dataset_dev.csv`) covers **April 14–30, 2026** in the **18th, 19th, and 20th arrondissements** of Paris.
+The included CSV (`velib_dataset_dev.csv`) covers **April 14–30, 2026** in the **20th arrondissement** of Paris.
 
 | Fact | Value |
 |------|-------|
@@ -120,7 +120,7 @@ The included CSV (`velib_dataset_dev.csv`) covers **April 14–30, 2026** in the
 | Mean fill rate | ~21% |
 | Target variance | Real — well-spread across [0, 1] |
 
-Unlike a sample from the 1st arrondissement (where stations are almost never empty), these outer arrondissements have **genuine variance**: stations that drain completely during rush hours, different weekday vs weekend patterns, and real prediction challenges.
+Unlike a sample from the 1st arrondissement (where stations are almost never empty), this outer arrondissement has **genuine variance**: stations that drain completely during rush hours, different weekday vs weekend patterns, and real prediction challenges.
 
 ### Three data surfaces, and they are not meant to match
 
@@ -230,7 +230,7 @@ scenario.
 
 Every upload is probed: the platform runs your model twice on two frames
 identical over the twelve served columns and **opposite** over these five. If
-your predictions move on more than 5% of rows, the submission is refused. The
+your predictions move on 5% of the rows or more, the submission is refused. The
 probe is simply the question *"does your model still say the same thing when I
 lie to it about the answer?"*
 
@@ -274,8 +274,9 @@ checks on your machine:
 ```
 Preflight — replaying the platform's submission checks:
   ✓  determinism: two runs on the same input are identical.
-  ✓  reads the answer: predictions are stable (0.0% of rows moved, limit 5%).
-  ✓  time budget: 0.04s on 1500 rows (budget 60s).
+  ✓  target leakage: predictions are stable (0.0% of rows moved, limit 5%).
+  ✓  time budget: 0.01s on 1500 rows (budget 60s).
+  ℹ  fingerprint: sha256 4028978d0a1ea932… — re-uploading a byte-identical file is refused (409). […]
   → Ready to upload.
 ```
 
@@ -314,7 +315,7 @@ in that 1–4 point gap. Download more data from the API and the variance — an
 competitive range — grows.
 
 > **The table above is measured on the dev dataset; the leaderboard is not.** Scoring
-> runs on all of Paris, where the fill rate varies much more (variance ≈ 0.08 rather
+> runs on the whole Vélib network (Paris and the neighbouring towns), where the fill rate varies much more (variance ≈ 0.08 rather
 > than 0.037) — the same naive baseline lands around **91** there, not 96.3. Neither
 > number is wrong; they are measured on different data.
 >
@@ -350,7 +351,7 @@ import requests, pandas as pd
 params = {
     "date_from": "2026-04-14",
     "date_to": "2026-04-30",
-    "arrondissements": ["Paris 18e", "Paris 19e", "Paris 20e"],
+    "arrondissements": ["Paris 20e"],   # exact names: see /arrondissements
 }
 with requests.get(
     "https://pastis.ai/api/scenarios/velib-predict-dispo/download",

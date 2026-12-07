@@ -252,7 +252,7 @@ source .venv/bin/activate
 
 ### Use the included dataset (no internet needed)
 The file `velib_dataset_dev.csv` contains real Vélib data for April 14–30, 2026,  
-arrondissements 18e, 19e, and 20e — ~42,000 rows, 67 stations.
+the 20e arrondissement — ~42,000 rows, 67 stations.
 
 This dataset has **real variance**: stations that empty during rush hours, genuine weekday vs  
 weekend patterns, and a mean fill rate of ~21%. Use this for all local development.
