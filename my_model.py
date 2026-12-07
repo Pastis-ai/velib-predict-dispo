@@ -6,15 +6,18 @@ OBJECTIVE: predict taux_remplissage = numbikesavailable / capacity
            Output is a float in [0.0, 1.0].
 
 Quickstart:
-    python my_model.py          # train, evaluate, export submission.pkl
+    python my_model.py          # download the last 7 days, train, evaluate, export submission.pkl
+    python my_model.py --dev    # offline: train on the small April sample (velib_dataset_dev.csv)
     python my_model.py --verify # verify an existing submission.pkl
 """
 
 import os
 import sys
+import glob
 import cloudpickle
 import argparse
 import time
+from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
@@ -46,15 +49,18 @@ RAW_DTYPES = {"stationcode": "string"}
 DATA_PATH  = "velib_dataset_dev.csv"
 OUTPUT_PKL = "submission.pkl"
 API_BASE   = "https://pastis.ai/api/scenarios/velib-predict-dispo"
+# The final model is trained on the most recent complete days of the whole
+# network: the leaderboard scores every station, today — not the April sample.
+RECENT_DAYS = 7
 
 
 def export_submission(model, path=OUTPUT_PKL):
     """Single authorized way to write a submission .pkl.
 
-    The scoring sandbox imports ``pastis_velib`` but does NOT have access to
-    your local ``my_model`` module. cloudpickle must therefore serialize these
-    local modules BY VALUE (embedding their bytecode) so the pickle is
-    self-contained. ``register_pickle_by_value`` is a per-session cloudpickle
+    The scoring sandbox has neither your ``my_model`` module nor
+    ``pastis_velib``: it only unpickles the file. cloudpickle must therefore
+    serialize these local modules BY VALUE (embedding their bytecode) so the
+    pickle is self-contained. ``register_pickle_by_value`` is a per-session cloudpickle
     setting that must be active at dump time — it is not stored on the model —
     so every export path must go through this function.
 
@@ -310,21 +316,127 @@ def load_data() -> pd.DataFrame:
     print(f"  {len(df):,} rows | {df['stationcode'].nunique()} stations")
     print(f"  Date range   : {df['snapshot_at'].min()} → {df['snapshot_at'].max()}")
     print(f"  Mean fill rate: {fill_rate:.1%}")
+    df.attrs["source"] = "april_sample"   # read by main() before it says "ready"
     return df
+
+
+def _download_csv(params: dict, path: str, timeout: int = 300) -> None:
+    """Stream GET {API_BASE}/download into `path`, atomically.
+
+    The file only appears once the download is complete, so an interrupted
+    download never leaves a half-written cache behind.
+    """
+    tmp_path = path + ".part"
+    with requests.get(
+        f"{API_BASE}/download", params=params, stream=True, timeout=timeout
+    ) as r:
+        r.raise_for_status()
+        with open(tmp_path, "wb") as f:
+            for chunk in r.iter_content(chunk_size=1 << 16):
+                f.write(chunk)
+    os.replace(tmp_path, path)
+
+
+def latest_available_day(today: date | None = None) -> date:
+    """Most recent complete day you can download (UTC).
+
+    The platform holds back the most recent data (training embargo): the
+    download stops at the end of the day before yesterday, in UTC. Asking for
+    a later date is not an error — the API silently stops there.
+    """
+    today = today or datetime.now(timezone.utc).date()
+    return today - timedelta(days=2)
+
+
+def load_recent_dataset(days: int = RECENT_DAYS, date_to: str | None = None) -> pd.DataFrame:
+    """
+    Download the last `days` complete days for EVERY station — the training
+    set of your final model.
+
+    Why not velib_dataset_dev.csv? That file is a small fixed sample (the 67
+    stations of the 20e arrondissement, April 2026), perfect for exploring. The
+    leaderboard scores the whole network (about 1,500 stations), today.
+    Measured on 2026-11-28: the starter model trained on the sample scored
+    86.9 there — below a constant guess (90.9) — while the very same model
+    trained on 7 recent days scored 95.6.
+
+    Size: 7 days ≈ 500,000 rows ≈ 57 MB, a few seconds on a normal
+    connection. The file is cached as velib_recent_<from>_<to>.csv; older
+    caches written by this function are deleted when a newer one arrives.
+
+    No internet (or the API is unreachable)? You get the April sample instead,
+    with a loud warning: the export still works, the model will be weak.
+
+    Parameters
+    ----------
+    days : int
+        Number of complete days to download (default 7).
+    date_to : str, optional
+        Last day (YYYY-MM-DD). Default: the latest day available, i.e. the
+        day before yesterday in UTC (see latest_available_day()).
+    """
+    last = date.fromisoformat(date_to) if date_to else latest_available_day()
+    first = last - timedelta(days=days - 1)
+    cache_path = f"velib_recent_{first.isoformat()}_{last.isoformat()}.csv"
+
+    if os.path.exists(cache_path):
+        print(f"Using cached recent data: {cache_path}")
+    else:
+        print(f"Downloading the last {days} complete days, all stations "
+              f"({first} → {last}, about {8 * days} MB)...")
+        try:
+            _download_csv(
+                {"date_from": first.isoformat(), "date_to": last.isoformat()},
+                cache_path,
+            )
+        except requests.RequestException as e:
+            if os.path.exists(cache_path + ".part"):
+                os.remove(cache_path + ".part")
+            return _fall_back_to_sample(f"the download failed ({e})")
+        # Caches that end on an earlier day are stale: remove them.
+        for old in glob.glob("velib_recent_*_*.csv"):
+            if old[-14:-4] < last.isoformat():
+                os.remove(old)
+                print(f"  (removed the older cache {old})")
+
+    df = pd.read_csv(cache_path, parse_dates=["snapshot_at"], dtype=RAW_DTYPES)
+    if df.empty:
+        os.remove(cache_path)
+        return _fall_back_to_sample("the API returned no rows for this window")
+
+    print(f"  {len(df):,} rows | {df['stationcode'].nunique()} stations")
+    print(f"  Date range    : {df['snapshot_at'].min()} → {df['snapshot_at'].max()}")
+    print(f"  Mean fill rate: {compute_target(df).mean():.1%}")
+    return df
+
+
+def _fall_back_to_sample(reason: str) -> pd.DataFrame:
+    """Offline fallback of load_recent_dataset(): the April sample, loudly."""
+    print()
+    print("⚠" * 3 + f"  Could not get recent data: {reason}.")
+    print("     Falling back to velib_dataset_dev.csv — 67 stations, April 2026.")
+    print("     A model trained on it scores BELOW the naive baseline on the")
+    print("     leaderboard. Fine for testing the pipeline; do not submit it.")
+    print("     Reconnect to the internet and run this again before you submit.")
+    print()
+    return load_data()
 
 
 def load_full_dataset(
     date_from: str | None = None,
     date_to: str | None = None,
     arrondissements: list[str] | None = None,
-    cache_path: str = "velib_full.csv",
+    cache_path: str | None = None,
 ) -> pd.DataFrame:
     """
     Download the FULL training dataset from the Pastis API.
 
+    For your submission, load_recent_dataset() (the last 7 days) is usually
+    enough. Use this one when you want months of history.
+
     WARNING — this can be very large and slow:
-    - All arrondissements over the full history = millions of rows
-    - The dataset grows every day as new snapshots are scraped
+    - All stations over the full history = millions of rows (≈ 8 MB per day)
+    - The dataset grows every day as new snapshots are collected
     - Expect long download times and high memory usage on a laptop
 
     For heavy training, prefer Google Colab (more RAM, faster network).
@@ -333,26 +445,24 @@ def load_full_dataset(
     Parameters
     ----------
     date_from, date_to : str, optional
-        Date range (YYYY-MM-DD). Default None/None = no bound: the API
-        returns everything it has collected so far. Because the dataset is
-        scraped continuously, "no date limit" always means "all of history
-        up to right now" — it grows a little every day, it is not a fixed
-        window. Pass explicit values to scope down to a smaller/faster
-        download. An out-of-range value (e.g. a date_to in the future, or a
-        date_from before data collection started) is not an error — the API
-        silently clamps it to the real availability window, so you do not
-        need to know the exact collection start date yourself.
+        Date range (YYYY-MM-DD), both days included. Default None/None = no
+        bound: everything collected since data collection started
+        (2026-03-26) up to the latest day available — the day before
+        yesterday, in UTC (the platform holds back the most recent 24–48
+        hours). Pass explicit values to scope down to a smaller/faster
+        download. A date_to later than the latest available day is not an
+        error — the API silently stops at that day.
     arrondissements : list[str], optional
         Filter to specific arrondissements (e.g. ["Paris 18e", "Paris 19e"]).
         Use the EXACT names returned by the /arrondissements endpoint:
             "Paris 1er", "Paris 18e", "Boulogne-Billancourt", ...
         NOT "Paris 18e Arrondissement" — that returns zero rows.
         None = ALL arrondissements (largest possible download).
-    cache_path : str
-        Local file to cache the download. If it exists, it is reused
-        instead of re-downloading (delete it to force a fresh pull) —
-        including when you widen the date range or the live dataset has
-        grown since the cache was made. Delete the file to pick up either.
+    cache_path : str, optional
+        Local file to cache the download. Default: a name built from the
+        parameters above, so changing them downloads a new file. If the file
+        exists it is reused — with no date_to, delete it to pick up the days
+        collected since.
 
     Returns
     -------
@@ -361,10 +471,14 @@ def load_full_dataset(
     if date_from is not None and date_to is not None and date_from > date_to:
         raise ValueError(f"date_from ({date_from}) is after date_to ({date_to})")
 
+    if cache_path is None:
+        scope = "-".join(a.replace(" ", "") for a in arrondissements) if arrondissements else "all"
+        cache_path = f"velib_full_{date_from or 'start'}_{date_to or 'latest'}_{scope}.csv"
+
     # Reuse cached file if present — avoids re-downloading on every run
     if os.path.exists(cache_path):
         print(f"Using cached full dataset: {cache_path}")
-        print(f"  (delete {cache_path} to force a fresh download — e.g. if you widened the date range, or the live dataset has grown since this cache was made)")
+        print(f"  (delete {cache_path} to force a fresh download — e.g. to pick up the days collected since this cache was made)")
         return pd.read_csv(cache_path, parse_dates=["snapshot_at"], dtype=RAW_DTYPES)
 
     params = {}
@@ -376,7 +490,7 @@ def load_full_dataset(
         params["arrondissements"] = arrondissements
 
     print(f"Downloading full dataset from API...")
-    print(f"  Period          : {date_from or 'earliest available'} -> {date_to or 'latest available (now)'}")
+    print(f"  Period          : {date_from or 'earliest available'} -> {date_to or 'latest available (the day before yesterday, UTC)'}")
     print(f"  Arrondissements : {arrondissements or 'ALL (this is large!)'}")
     print(f"  This may take several minutes. Be patient.")
 
@@ -482,19 +596,31 @@ def temporal_split(df: pd.DataFrame, test_fraction: float = 0.2):
 # ---------------------------------------------------------------------------
 
 def main():
-    # Two training modes:
-    #   python my_model.py          → fast: local dev CSV (~42k rows, 3 arrondissements)
-    #   python my_model.py --full   → heavy: full API dataset (millions of rows)
-    #
-    # Use the fast mode for development and debugging.
-    # Use --full only when you are ready for a final training run,
-    # ideally on Google Colab (see notebook for Colab/TPU guidance).
+    # Three training modes:
+    #   python my_model.py          → default: the last 7 complete days, every
+    #                                 station (~500k rows, ~57 MB, seconds)
+    #   python my_model.py --dev    → offline: the April sample (~42k rows,
+    #                                 67 stations) — fine for debugging, too
+    #                                 narrow to submit
+    #   python my_model.py --full   → heavy: the whole history (millions of
+    #                                 rows) — ideally on Google Colab
     parser = argparse.ArgumentParser(description="Train and export a Pastis.ai submission.")
     parser.add_argument("--verify", action="store_true", help="Only verify an existing submission.pkl")
     parser.add_argument(
+        "--dev",
+        action="store_true",
+        help="Train on the small April sample (velib_dataset_dev.csv) — offline, for debugging only",
+    )
+    parser.add_argument(
+        "--days",
+        type=int,
+        default=RECENT_DAYS,
+        help=f"Number of recent complete days to download (default {RECENT_DAYS}).",
+    )
+    parser.add_argument(
         "--full",
         action="store_true",
-        help="Train on the full dataset from the API (large, slow — prefer Colab)",
+        help="Train on the whole history from the API (large, slow — prefer Colab)",
     )
     parser.add_argument(
         "--date-from",
@@ -504,7 +630,7 @@ def main():
     parser.add_argument(
         "--date-to",
         default=None,
-        help="With --full: restrict to snapshots up to this date (YYYY-MM-DD). Default: latest available (now).",
+        help="With --full: restrict to snapshots up to this date (YYYY-MM-DD). Default: latest available (the day before yesterday, UTC).",
     )
     args = parser.parse_args()
 
@@ -526,9 +652,12 @@ def main():
     if args.full:
         print("\n[1/5] Loading FULL dataset from API (this is large)...")
         df = load_full_dataset(date_from=args.date_from, date_to=args.date_to)
-    else:
-        print("\n[1/5] Loading local dev dataset...")
+    elif args.dev:
+        print("\n[1/5] Loading the April sample (offline mode — do not submit this model)...")
         df = load_data()
+    else:
+        print(f"\n[1/5] Loading the last {args.days} complete days, all stations...")
+        df = load_recent_dataset(days=args.days)
 
     # --- [2/5] Temporal train / test split ---
     print("\n[2/5] Splitting data (temporal, not random)...")
@@ -555,9 +684,10 @@ def main():
     bs_model = brier_score_local(y_test, y_pred, label="MyModel")
 
     bs_baseline = float(np.mean((baseline_preds - y_test) ** 2))
-    # Leakage guard: the naive baseline already sits near 0.037 on this dataset,
-    # so a legitimate feature-engineered model lands around 0.02-0.03. Only a
-    # near-perfect score (BS < 0.005, leaderboard > 99.5) is implausible without
+    # Leakage guard: the naive baseline sits near the variance of the target
+    # (≈ 0.04 on the April sample, ≈ 0.09 on the whole network), and a
+    # legitimate feature-engineered model stays well above zero. Only a
+    # near-perfect score (BS < 0.005, score > 99.5) is implausible without
     # leaking the target — that is what this branch flags.
     if bs_model >= bs_baseline:
         print("  ⚠  Model does not beat baseline — check your features")
@@ -594,7 +724,7 @@ def main():
         print("     loader produced and the sandbox does not — use station_key().")
 
     # Retrain on full dataset before export
-    print(f"\nRetraining on full dataset before export...")
+    print(f"\nRetraining on all the loaded data (train + test) before export...")
     t0 = time.time()
     model.fit(df)
     print(f"  Done in {time.time() - t0:.1f}s")
@@ -623,7 +753,11 @@ def main():
     # file is refused (409), so the fingerprint tells you which file this is.
     preflight = preflight_check(model, df, pkl_path=OUTPUT_PKL)
 
-    if preflight["passed"]:
+    if preflight["passed"] and df.attrs.get("source") == "april_sample":
+        print("\nThis model was trained on the April sample only: it scores below")
+        print("the naive baseline on the leaderboard. Run `python my_model.py`")
+        print("(without --dev, with an internet connection) before you upload.")
+    elif preflight["passed"]:
         print("\nReady to upload submission.pkl to https://pastis.ai")
     else:
         print("\nThis submission would be rejected. Fix the failures above.")
