@@ -1,7 +1,7 @@
 # Pastis.ai — Vélib Fill Rate Prediction Challenge
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/pastis-ai/velib-predict-dispo/blob/main/starter.ipynb)
-[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/release/python-3120/)
+[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/release/python-31210/)
 
 **Predict the fill rate of Paris Vélib stations at a given time.**
 
@@ -48,7 +48,8 @@ the journey — the notebook tells you when. Day 1 is about getting a valid
 
 ### Prerequisites
 **Python 3.12 is required** — the same version used by the Pastis.ai scoring sandbox.  
-Do NOT use 3.11 or 3.13.
+Do NOT use 3.11 or 3.13. Never installed Python? [SETUP.md](SETUP.md) walks you
+through it, step by step.
 
 ### macOS / Linux
 
@@ -56,13 +57,9 @@ Do NOT use 3.11 or 3.13.
 git clone https://github.com/pastis-ai/velib-predict-dispo.git
 cd velib-predict-dispo
 
-/usr/local/bin/python3.12 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-
-# Open the notebook
-code .                          # VS Code: open starter.ipynb in Explorer
-jupyter notebook starter.ipynb  # Terminal / browser
 ```
 
 ### Windows (PowerShell)
@@ -74,8 +71,6 @@ cd velib-predict-dispo
 py -3.12 -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
-
-code .
 ```
 
 ### Verify your setup
@@ -84,6 +79,18 @@ code .
 python --version        # must show Python 3.12.x
 python -c "import sklearn, pandas, numpy; print('All good!')"
 ```
+
+### Open the notebook
+
+`requirements.txt` mirrors the scoring sandbox exactly, so it does not include
+Jupyter. Pick one:
+
+- **VS Code** (recommended) — *File → Open Folder…* → the `velib-predict-dispo`
+  folder, open `starter.ipynb`, install the **Jupyter** extension if VS Code
+  asks, then *Select Kernel* → `.venv (Python 3.12)`. The first time, VS Code
+  offers to install `ipykernel`: accept.
+- **Jupyter in your browser** — with the environment activated:
+  `pip install notebook`, then `jupyter notebook starter.ipynb`.
 
 > See [SETUP.md](SETUP.md) for a detailed guide including troubleshooting.
 
