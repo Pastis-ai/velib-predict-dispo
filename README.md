@@ -62,7 +62,7 @@ says how much you are on your own at each stage:
 | **2. Iterate** | Going Further, Levels 1–2 | Add a feature, change a model setting | **Semi-guided** — uncomment or edit marked lines in `my_model.py` |
 | **3. Compare & choose** | Going Further, Level 3 (+ optional skore Bonus) | Score several candidates on the same split, keep the best | **Semi-guided** — edit a small dict in one cell |
 | **4. Scale up** | Level 4 | Train on more days of the whole network | **On your own** |
-| **5. Expert** | Level 5 | External / auxiliary data (contract v2) | **On your own** |
+| **5. Expert** | Level 5 | Add the hourly weather (contract v2) | **Semi-guided** — one switch, measure first |
 
 Feature engineering, model comparison and external data all come **later** in
 the journey — the notebook tells you when. Day 1 is about getting a valid
@@ -306,11 +306,11 @@ def predict(self, df_raw: pd.DataFrame) -> np.ndarray:
 
 The Pastis sandbox calls exactly these two methods — do not change their signatures.
 
-> **Contract v2 (optional):** if the scenario declares auxiliary data sources
-> (weather, geography, ...), your `predict()` can opt in to receive them by
-> declaring an explicit `extra_df` parameter — see *Going Further → Level 5*
-> in [starter.ipynb](starter.ipynb). Contract v1 above stays fully valid;
-> no source is declared for this scenario today.
+> **Contract v2 (optional):** this scenario serves one auxiliary data source,
+> the hourly weather of central Paris. Your `predict()` receives it when it
+> declares an explicit `extra_df` parameter — `MyModel` already does, and uses
+> it once you set `use_weather = True` (see *Going Further → Level 5* in
+> [starter.ipynb](starter.ipynb)). Contract v1 above stays fully valid.
 
 ### What `predict()` actually receives
 
@@ -455,5 +455,12 @@ with requests.get(
 
 df = pd.read_csv("velib.csv", parse_dates=["snapshot_at"])
 ```
+
+**The weather** (Level 5) has its own two endpoints, no authentication either:
+`/aux` lists the auxiliary sources, and `/aux/weather/download` returns one row
+per hour — `hour_utc` (UTC), `temperature_2m` (°C), `precipitation` (mm),
+`wind_speed_10m` (km/h) — from 26 March 2026. In the kit, `load_aux_data()`
+does both for you. *Weather data by [Open-Meteo.com](https://open-meteo.com/)
+(CC BY 4.0).*
 
 See [SETUP.md](SETUP.md) for all endpoints, filtering options, and volume estimates.
