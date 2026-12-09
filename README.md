@@ -153,6 +153,14 @@ public leaderboard (every 30 minutes in some private rooms), and the
 leaderboard shows its score at the **latest** run, not its best one. You can
 upload at most once a minute, and 30 times per 24 hours.
 
+**At most 3 active models per challenge.** You can upload as many models as you
+like. But at each scoring run, if you have more than 3 active models on the
+same challenge, the weakest ones *of that run* are retired automatically (on a
+tie, the oldest one goes). They stay listed in your profile, under *My models*,
+marked *retired automatically* with the time of the run. Nothing is retired
+when you upload, and nothing is retired for you in a run where one of your
+models failed. The rule applies to the public leaderboard and to private rooms.
+
 > On the leaderboard you appear under a stable botanical pseudonym by default —
 > never your real name unless you choose to reveal it.
 
@@ -381,7 +389,7 @@ lie to it about the answer?"*
 | **Determinism** | Two runs on the same input must agree to `1e-9`. Set `random_state=` / `np.random.seed()` everywhere it exists. |
 | **Time** | `predict()` must finish in **60 s on a full snapshot** (~1500 rows). That is the budget of *every* scoring cycle, not a one-off allowance. |
 | **File size** | 50 MB maximum. Empty or truncated files are refused. Store statistics in your model, not the training frame. |
-| **Identical resubmission** | Uploading a file **byte-identical** to one you already submitted is refused (409), naming your previous submission and its date. Since every export produces a new file, this means you picked up an old `.pkl` instead of the one you just wrote. |
+| **Identical resubmission** | Uploading a file **byte-identical** to one you already submitted is refused (409), naming your previous submission and its date. Since every export produces a new file, this means you picked up an old `.pkl` instead of the one you just wrote. One exception: a model that was *retired automatically* by the 3-model rule can be uploaded again. |
 
 > **On models that resemble each other.** Two submissions with identical
 > predictions have several possible explanations — a shared tutorial, a public
